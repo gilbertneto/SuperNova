@@ -81,15 +81,17 @@ $settings = @{
     VICTORY_INDIRECT_BATCH       = '2'
     VICTORY_CARD_STEPS           = '2'
     VICTORY_PLACED_ORDER         = '1'
+    VICTORY_COPY_BESIDE          = '1'
+    VICTORY_BAKE_TEXTURES_MS     = '5000'
     VICTORY_TEXTURE_NO_WAIT      = '1'
     VICTORY_MAP_THREADS          = '1'
     VICTORY_TITLE_PRIORITIES     = '0'
     VICTORY_SHOW_AFTER           = '1'
     VICTORY_SKIP_PIPELINES       = 'none'
 
-    # Iluminacao ambiente sem Ray Tracing
+    # Iluminacao ambiente sem Ray Tracing (AMBIENT_AIR baixo reduz o veu marrom em interiores)
     VICTORY_AMBIENT              = '0.8'
-    VICTORY_AMBIENT_AIR          = '1.5'
+    VICTORY_AMBIENT_AIR          = '0.4'
 
     # Ajustes NVIDIA Ampere / 8 GB VRAM + 16 GB RAM
     VICTORY_CARD_AWAKE           = '0'
@@ -136,6 +138,7 @@ if ($Safe) {
     $settings.VICTORY_UNDER_WIDE      = '0'
     $settings.VICTORY_LAND_ECHO       = '0'
     $settings.VICTORY_PLACED_ORDER    = '0'
+    $settings.VICTORY_COPY_BESIDE     = '0'
     $settings.VICTORY_WAIT_RESIDENT   = '1'
     $settings.VICTORY_CARD_BUFFERS_MB = '512'
     $settings.VICTORY_CARD_WINDOWS_MB = '0'
