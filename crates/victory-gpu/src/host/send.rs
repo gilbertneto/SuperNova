@@ -119,8 +119,18 @@ unsafe impl Send for Memory {}
 static SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
 
 /// At most this much is kept (of the card's memory, with [`on_card`]).
+fn kept_for(on_card: bool, limited_ram: bool) -> u64 {
+    if on_card {
+        256 << 20
+    } else if limited_ram {
+        64 << 20
+    } else {
+        768 << 20
+    }
+}
+
 fn kept() -> u64 {
-    if on_card() { 256 << 20 } else { 768 << 20 }
+    kept_for(on_card(), crate::residency::limited_host_ram())
 }
 
 /// Whether the memory lies in the card's memory, written by the CPU through
@@ -325,5 +335,18 @@ impl Own {
     /// The memory, to be kept until the submission has run.
     pub(super) fn memory(self) -> Memory {
         self.memory
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept_for;
+
+    #[test]
+    fn spare_upload_pool_scales_down_on_limited_ram() {
+        assert_eq!(kept_for(false, false), 768 << 20);
+        assert_eq!(kept_for(false, true), 64 << 20);
+        assert_eq!(kept_for(true, true), 256 << 20);
+        assert_eq!(kept_for(true, false), 256 << 20);
     }
 }
