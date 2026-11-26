@@ -1823,8 +1823,11 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         // world makes in its first frame ([`targets_room_kept`]) counts as
         // used.
         Some([budget, used, ..]) => {
-            used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept()
-                < budget / 100 * room_percent()
+            used < budget / 100 * 95
+                && used.saturating_sub(crate::pool::texture_room())
+                    + crate::shadow::card_room_kept()
+                    + targets_room_kept()
+                    < budget / 100 * room_percent()
         }
         None => filled < WITHOUT_BUDGET,
     }
@@ -2610,8 +2613,10 @@ fn host_texture_as(
     };
     // A texture the title fills, whose every subresource is uploaded before
     // anything reads it: cut from a block (what the piece held before shows
-    // in no texel).
-    if fills(desc)
+    // in no texel). Never for `reserved` (levels on demand), which must be a
+    // `CreateReservedResource` with zero backing memory until tiles are mapped.
+    if !reserved
+        && fills(desc)
         && d.sample_count <= 1
         && clear_value.is_none()
         && texture_layout(desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor())
@@ -4767,5 +4772,33 @@ float4 lit() : SV_Target { return 1.0; }
         // SAFETY: a live texture.
         let d = unsafe { full.texture.GetDesc() };
         assert_eq!((full.base, d.Width, d.Height, d.MipLevels), (0, 512, 512, 10));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reserved_host_texture_is_tiled_and_not_cut_from_pool() {
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let desc = ResourceDesc {
+            dimension: 3,
+            alignment: 0,
+            width: 1024,
+            height: 1024,
+            depth_or_array_size: 1,
+            mip_levels: 11,
+            format: 98, // BC7_UNORM
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0x105,
+            flags: 0,
+        };
+        let texture = host_texture_as(&desc, 0, std::ptr::null(), true)
+            .expect("reserved 1024x1024 BC7 texture should be created");
+        let tiled = crate::tiles::Tiled::make(&host.device, &texture, 11);
+        assert!(
+            tiled.is_some(),
+            "host_texture_as(..., true) must create a reserved (tiled) resource, not a pooled placed resource"
+        );
     }
 }
