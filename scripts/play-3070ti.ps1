@@ -23,6 +23,7 @@ param(
     [ValidateSet('series-s', 'series-x')][string]$Console = 'series-s',
     [ValidateSet('release', 'diag')][string]$Build = 'release',
     [switch]$Safe,
+    [switch]$Log,
     [hashtable]$More = @{},
     [string]$Exe = ''
 )
@@ -79,6 +80,7 @@ $settings = @{
     VICTORY_INDIRECT_WINDOW      = '1'
     VICTORY_INDIRECT_BATCH       = '2'
     VICTORY_CARD_STEPS           = '2'
+    VICTORY_PLACED_ORDER         = '1'
     VICTORY_TEXTURE_NO_WAIT      = '1'
     VICTORY_MAP_THREADS          = '1'
     VICTORY_TITLE_PRIORITIES     = '0'
@@ -91,13 +93,14 @@ $settings = @{
 
     # Ajustes NVIDIA Ampere / 8 GB VRAM
     VICTORY_CARD_AWAKE           = '0'
+    VICTORY_KEEP_FREED           = '0'
     VICTORY_LEVELS_ON_DEMAND     = '1'
     VICTORY_TEXTURE_LOW          = '1'
     VICTORY_RIPE_BLOCKS          = '2'
     VICTORY_TEXTURE_KEEP         = '0'
-    VICTORY_TEXTURE_ROOM_PERCENT = '85'
-    VICTORY_CARD_BUFFERS_MIN_KB  = '64'
-    VICTORY_CARD_BUFFERS_MB      = '384'
+    VICTORY_TEXTURE_ROOM_PERCENT = '80'
+    VICTORY_CARD_BUFFERS_MIN_MB  = '8'
+    VICTORY_CARD_BUFFERS_MB      = '256'
     VICTORY_TEXTURE_STAGE_MB     = '64'
 }
 
@@ -115,10 +118,16 @@ if ($Build -eq 'diag') {
     $settings.VICTORY_LOG = 'warn'
 }
 
+if ($Log) {
+    $settings.VICTORY_CARD_ACCOUNTING = '1'
+    $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info'
+}
+
 if ($Safe) {
-    $settings.VICTORY_UNDER_WIDE  = '0'
-    $settings.VICTORY_LAND_ECHO   = '0'
-    $settings.VICTORY_TEXTURE_LOW = '2'
+    $settings.VICTORY_UNDER_WIDE   = '0'
+    $settings.VICTORY_LAND_ECHO    = '0'
+    $settings.VICTORY_PLACED_ORDER = '0'
+    $settings.VICTORY_TEXTURE_LOW  = '2'
 } else {
     $settings.VICTORY_THIN         = '1'
     $settings.VICTORY_JOIN_PARTS   = '8'
@@ -141,7 +150,13 @@ foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 $Exe = (Resolve-Path $Exe).Path
 Push-Location $repoRoot
 try {
-    & $victory run $Exe --execute --console $Console
+    if ($Log) {
+        $logFile = Join-Path $DataDir '..\frame-log.txt'
+        Write-Host "Gravando telemetria em $logFile"
+        & $victory run $Exe --execute --console $Console *>&1 | Tee-Object -FilePath $logFile
+    } else {
+        & $victory run $Exe --execute --console $Console
+    }
 } finally {
     Pop-Location
 }
