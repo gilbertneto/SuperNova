@@ -61,11 +61,29 @@ pub(crate) struct Shader {
     /// The first 8 bytes of its BLAKE3, as logged.
     pub(crate) hash: String,
     container: Vec<u8>,
+    /// Whether the container names a one-shot texture compositor / decoration
+    /// bake shader (e.g. `PS_BakeDecorations_*` across any console permutation).
+    pub(crate) bake: bool,
     /// Its part in the stand-in for the indirect light.
     #[cfg(windows)]
     pub(crate) ambient: Option<crate::ambient::Role>,
     #[cfg(windows)]
     translated: OnceLock<Option<Translated>>,
+}
+
+/// Whether a shader container's embedded name identifies a one-shot texture
+/// bake / ped decoration compositor.
+fn is_bake_shader(container: &[u8]) -> bool {
+    const NAMES: [&[u8]; 7] = [
+        b"BakeDecorations",
+        b"PS_Bake",
+        b"VS_Bake",
+        b"MS_Bake",
+        b"CS_Bake",
+        b"BakePed",
+        b"PedComposite",
+    ];
+    NAMES.iter().any(|name| container.windows(name.len()).any(|w| w == *name))
 }
 
 impl std::fmt::Debug for Shader {
@@ -114,6 +132,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
                 container: bytes.to_vec(),
+                bake: is_bake_shader(bytes),
                 #[cfg(windows)]
                 ambient: (stage == "compute").then(|| crate::ambient::role(bytes)).flatten(),
                 #[cfg(windows)]

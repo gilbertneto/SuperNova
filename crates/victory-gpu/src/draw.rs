@@ -2264,7 +2264,7 @@ impl State {
     fn is_bake_draw(&self, p: &HostPipeline) -> bool {
         if p.stages.iter().any(|s| {
             let h = s.shader.hash.as_str();
-            BAKE_PIXEL_SHADERS.contains(&h) || BAKE_GEOMETRY_SHADERS.contains(&h)
+            s.shader.bake || BAKE_PIXEL_SHADERS.contains(&h) || BAKE_GEOMETRY_SHADERS.contains(&h)
         }) {
             return true;
         }
@@ -2585,11 +2585,26 @@ impl State {
         // (Those that are due later after all that are due.)
         let on_time = due.len();
         if baking {
-            let known: std::collections::HashSet<u32> = due.iter().map(|&(index, _)| index).collect();
+            let mut known: std::collections::HashSet<u32> = due.iter().map(|&(index, _)| index).collect();
             static AHEAD: AtomicU64 = AtomicU64::new(u64::MAX);
             let again = AHEAD.swap(frame, Ordering::Relaxed) == frame;
             let (ahead, _) = host.texture_slots_due(frame + BAKE_AHEAD[usize::from(again)], 1 << 16);
-            due.extend(ahead.into_iter().filter(|(index, _)| !known.contains(index)));
+            for (index, write) in ahead {
+                if known.insert(index) {
+                    due.push((index, write));
+                }
+            }
+            // On the frame's first bake draw, also fingerprint-check every
+            // uploaded slot waiting in `RECHECK_FRAMES` (+40/+120/+400) so
+            // unnoticed CPU/alias writes cannot leak stale/other-texture bytes
+            // into a permanent ped skin/decoration bake.
+            if !again {
+                for (index, write) in host.texture_slots_rechecking(1 << 16) {
+                    if known.insert(index) {
+                        due.push((index, write));
+                    }
+                }
+            }
         }
         HEAP_TEXTURES_WAITING.store(census[0], Ordering::Relaxed);
         for (count, now) in HEAP_TEXTURES_QUEUE.iter().zip(census) {
@@ -2662,7 +2677,7 @@ impl State {
             BAKE_SERVED.store(0, Ordering::Relaxed);
         }
         let mut served = true;
-        for (index, write) in due {
+        for (pos, (index, write)) in due.into_iter().enumerate() {
             if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
                 served = false;
                 break;
@@ -2695,11 +2710,16 @@ impl State {
             if let Some((at, len, print, looks, uploaded)) = host.texture_slot_checked(index) {
                 if crate::texture::fingerprint(at, len) == print {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
-                    match RECHECK_FRAMES.get(usize::from(looks) + 1) {
-                        Some(wait) => {
-                            host.texture_slot_recheck(index, write, frame + wait, (at, len), print, looks + 1, uploaded)
+                    // A slot pulled ahead for a bake stays on its existing
+                    // recheck schedule when unchanged instead of burning its
+                    // remaining `RECHECK_FRAMES` looks early.
+                    if pos < on_time {
+                        match RECHECK_FRAMES.get(usize::from(looks) + 1) {
+                            Some(wait) => {
+                                host.texture_slot_recheck(index, write, frame + wait, (at, len), print, looks + 1, uploaded)
+                            }
+                            None => host.texture_slot_done(index, write, None),
                         }
-                        None => host.texture_slot_done(index, write, None),
                     }
                     continue;
                 }
@@ -2780,7 +2800,7 @@ impl State {
             // had its colour only in the launches that entered the world
             // under the line. `VICTORY_REUPLOAD_WHEN_FULL=0`: refused, as
             // before.
-            if !room {
+            if !room && !required {
                 let has_its_texture = reupload_when_full()
                     && heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle));
                 if !has_its_texture {

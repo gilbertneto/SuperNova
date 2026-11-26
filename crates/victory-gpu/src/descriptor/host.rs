@@ -1009,6 +1009,23 @@ impl TextureQueue {
         order
     }
 
+    /// Up to `max` already-uploaded slots waiting for a `RECHECK_FRAMES`
+    /// fingerprint check (newest writes first), regardless of their scheduled
+    /// `due` frame: scanned before a one-shot ped/decoration bake so unnoticed
+    /// writes through aliased pages (`shown_elsewhere`) cannot survive into a
+    /// permanent baked skin texture.
+    fn rechecking(&self, max: usize) -> Vec<(u32, u64)> {
+        let mut list: Vec<(u32, u64)> = self
+            .slots
+            .iter()
+            .filter(|(_, w)| w.checked.2 != 0)
+            .map(|(&index, w)| (index, w.write))
+            .collect();
+        list.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        list.truncate(max);
+        list
+    }
+
     /// The entry of `index` if it is still the write the pass was handed.
     fn same(&mut self, index: u32, write: u64) -> Option<&mut Waiting> {
         self.slots.get_mut(&index).filter(|w| w.write == write)
@@ -1798,6 +1815,15 @@ impl HostHeap {
     pub(crate) fn texture_slots_due(&self, frame: u64, max: usize) -> (Vec<(u32, u64)>, [u64; 5]) {
         let textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
         (if max == 0 { Vec::new() } else { textures.due(frame, max) }, textures.census(frame))
+    }
+
+    /// Already-uploaded slots awaiting a `RECHECK_FRAMES` fingerprint check
+    /// ([`TextureQueue::rechecking`]).
+    pub(crate) fn texture_slots_rechecking(&self, max: usize) -> Vec<(u32, u64)> {
+        if max == 0 {
+            return Vec::new();
+        }
+        self.textures.lock().unwrap_or_else(|e| e.into_inner()).rechecking(max)
     }
 
     /// A number that changes when a slot is written or made due anew, and
