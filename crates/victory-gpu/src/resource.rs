@@ -258,15 +258,16 @@ pub(crate) fn pc_format(format: u32) -> u32 {
 /// (NVIDIA) refused the whole texture, so every pass that wrote it drew
 /// nothing. There 8-bit RGBA stands in: the same channels in the same
 /// order, every 4-bit level exact and every 5-bit level within 1/510.
-/// The title also renders to R9G9B9E5 (67), which no PC GPU does: 16-bit
-/// float RGBA stands in, with at least R9G9B9E5's precision and range.
+/// The title also renders to R9G9B9E5 (67), which no PC GPU does: 32-bit
+/// R11G11B10_FLOAT (26) stands in (matching R9G9B9E5's 32 bpp footprint and
+/// cutting target VRAM and bandwidth in half compared to RGBA16F).
 /// The title's pipelines and views of such targets name the stand-in too
 /// ([`view_format`], the host view checks).
 /// shortcut: copies between such a target and a texture the title fills
 /// itself in the 16-bit format are skipped ([`stands_in`]); convert them
 /// if a pass turns out to need one.
 pub(crate) fn target_format(format: u32) -> u32 {
-    const STAND_INS: [(u32, u32); 3] = [(86, 28), (115, 28), (67, 10)];
+    const STAND_INS: [(u32, u32); 3] = [(86, 28), (115, 28), (67, 26)];
     let Some(i) = STAND_INS.iter().position(|&(f, _)| f == format) else {
         return format;
     };
@@ -1296,12 +1297,68 @@ fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
     base
 }
 
+/// Extra top mip levels to drop from 2D title-filled textures of 512 px or
+/// larger (`VICTORY_TEXTURE_LOW=1|2`; 0 by default) to reduce VRAM and staging
+/// RAM on 8 GB GPUs.
+#[cfg(any(windows, test))]
+pub(crate) fn texture_low() -> u32 {
+    static LOW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LOW.get_or_init(|| {
+        let low = std::env::var("VICTORY_TEXTURE_LOW")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+            .min(2);
+        if low > 0 {
+            tracing::info!(
+                drop_mips = low,
+                "dropping top mip level(s) of >=512px title textures (VICTORY_TEXTURE_LOW)"
+            );
+        }
+        low
+    })
+}
+
+/// How many top mip levels of `desc` may be dropped under `low`
+/// (`VICTORY_TEXTURE_LOW=1|2`). Applies only to single-slice, non-MSAA,
+/// title-filled 2D textures with max(width, height) >= 512, keeping the
+/// resulting dimensions >= 128 on the long edge and aligned to the format's
+/// block size.
+#[cfg(any(windows, test))]
+pub(crate) fn texture_low_drop(desc: &ResourceDesc, low: u32) -> u32 {
+    const TEXTURE_2D: u32 = 3;
+    if low == 0
+        || !fills(desc)
+        || desc.dimension != TEXTURE_2D
+        || desc.depth_or_array_size != 1
+        || desc.mip_levels <= 1
+        || desc.sample_count > 1
+    {
+        return 0;
+    }
+    if desc.width.max(u64::from(desc.height)) < 512 {
+        return 0;
+    }
+    let block = element(desc.format).map_or(1, |(_, b)| b).max(1);
+    let mut drop = low.min(2).min(u32::from(desc.mip_levels) - 1);
+    let fits = |d: u32| {
+        let w = desc.width >> d;
+        let h = u64::from(desc.height) >> d;
+        w != 0 && h != 0 && w.max(h) >= 128 && w.is_multiple_of(block) && h.is_multiple_of(block)
+    };
+    while drop > 0 && !fits(drop) {
+        drop -= 1;
+    }
+    drop
+}
+
 /// The bytes of title memory a placed texture with the resource description
 /// `desc` is read from for a view that starts at level `first`; `None` as
 /// [`placed_bytes`]. Remembered: asked for every slot that is looked at.
 #[cfg(windows)]
 pub(crate) fn placed_bytes_from(desc: &[u32; 14], first: u32) -> Option<u64> {
-    if first == 0 || !held_only() {
+    let low = texture_low();
+    if first == 0 && low == 0 || (!held_only() && low == 0) {
         return placed_bytes(desc);
     }
     type Known = std::collections::HashMap<([u32; 14], u32), Option<u64>>;
@@ -1313,11 +1370,15 @@ pub(crate) fn placed_bytes_from(desc: &[u32; 14], first: u32) -> Option<u64> {
             let whole = placed_bytes(desc)?;
             // SAFETY: 56 bytes in the description's layout.
             let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+            let effective = if held_only() { first } else { 0 }.max(texture_low_drop(&d, low));
+            if effective == 0 {
+                return Some(whole);
+            }
             let Some(t) = texture_layout(&d).filter(|t| t.planes.len() == 1) else {
                 return Some(whole);
             };
             let layout = &t.planes[0].layout;
-            Some(layout.bytes_from(read_from(layout, first)).min(whole))
+            Some(layout.bytes_from(read_from(layout, effective)).min(whole))
         })
     })
 }
@@ -1348,15 +1409,16 @@ pub(crate) fn want_level(this: This, first: u32) {
     if r.desc.dimension == BUFFER || !r.host.placed.load(Relaxed) {
         return;
     }
+    let target_first = first.max(texture_low_drop(&r.desc, texture_low()));
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
     let Some((host, _)) = made.as_ref() else {
-        r.host.wanted.fetch_min(first, Relaxed);
+        r.host.wanted.fetch_min(target_first, Relaxed);
         return;
     };
-    if host.base == 0 || host.base <= base_level(&r.desc, first) {
+    if host.base == 0 || host.base <= base_level(&r.desc, target_first) {
         return;
     }
-    r.host.wanted.store(first, Relaxed);
+    r.host.wanted.store(target_first, Relaxed);
     // Under the lock, as in `let_go_idle`.
     crate::texture::unstage(this);
     r.host.grown.store(true, Relaxed);
@@ -1491,7 +1553,7 @@ fn lazy() -> bool {
 /// memory: one the host neither renders to nor writes (no target, depth or
 /// unordered access flag). Its host copy can be made again from that
 /// memory; any other texture's contents exist on the host alone.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn fills(desc: &ResourceDesc) -> bool {
     const TARGET_DEPTH_UNORDERED: u32 = 0x7;
     desc.dimension != BUFFER && desc.flags & TARGET_DEPTH_UNORDERED == 0
@@ -1575,13 +1637,23 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             }
         }
         // The levels views show ([`held_only`]), those of the slots shaders
-        // pick by index among them.
+        // pick by index among them, plus optional `VICTORY_TEXTURE_LOW` drop
+        // for non-tiled textures. Tiled textures (`tiled.is_some()`) keep all
+        // mip indices on the reserved resource (`base == 0`) and drop top mips
+        // in `Staging` so views and uploads never double-shift mip indices.
         let mut base = 0;
-        if shape_fits && r.host.placed.load(Relaxed) && held_only() && alias_of(this).is_none() {
-            let wanted = r.host.wanted.load(Relaxed);
-            let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
-            let first = wanted.min(viewed);
-            if first != u32::MAX {
+        if tiled.is_none() && shape_fits && alias_of(this).is_none() {
+            let low = texture_low_drop(&r.desc, texture_low());
+            let viewed_first = if r.host.placed.load(Relaxed) && held_only() {
+                let wanted = r.host.wanted.load(Relaxed);
+                let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
+                let first = wanted.min(viewed);
+                (first != u32::MAX).then_some(first)
+            } else {
+                None
+            };
+            let first = viewed_first.map_or(low, |f| f.max(low));
+            if first > 0 {
                 base = base_level(&r.desc, first);
             }
         }
@@ -1726,10 +1798,14 @@ pub(crate) fn targets_room_kept() -> u64 {
     use std::sync::atomic::Ordering::Relaxed;
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| {
+        let default_mb = match crate::console::current() {
+            crate::console::Console::SeriesS => 1536,
+            crate::console::Console::SeriesX => 3072,
+        };
         std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .map_or(3072 << 20, |mb| mb.min(8192) << 20)
+            .map_or(default_mb << 20, |mb| mb.min(8192) << 20)
     });
     // Every host texture's bytes less those of the copies the title fills.
     let targets = HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
@@ -4543,6 +4619,38 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(texture_floor_bytes(Some(12 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(24 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(32 * GIB)), 2 * GIB);
+    }
+
+    #[test]
+    fn texture_low_drop_respects_size_flags_and_block_alignment() {
+        let tex = |width: u64, height: u32, mips: u16, format: u32, flags: u32| ResourceDesc {
+            dimension: 3,
+            alignment: 0,
+            width,
+            height,
+            depth_or_array_size: 1,
+            mip_levels: mips,
+            format,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0x105,
+            flags,
+        };
+        // Below 512 px or low == 0: untouched.
+        assert_eq!(texture_low_drop(&tex(256, 256, 9, 98, 0), 1), 0);
+        assert_eq!(texture_low_drop(&tex(2048, 2048, 12, 98, 0), 0), 0);
+        // Render targets / UAV / depth textures: never dropped.
+        assert_eq!(texture_low_drop(&tex(2048, 2048, 12, 28, 1), 2), 0);
+        assert_eq!(texture_low_drop(&tex(2048, 2048, 12, 28, 4), 2), 0);
+        // 512..2048 BC7 textures drop 1 or 2 top mips while staying >= 128 and block-aligned.
+        assert_eq!(texture_low_drop(&tex(512, 512, 10, 98, 0), 1), 1);
+        assert_eq!(texture_low_drop(&tex(512, 512, 10, 98, 0), 2), 2);
+        assert_eq!(texture_low_drop(&tex(2048, 2048, 12, 98, 0), 2), 2);
+        // Single-mip texture cannot drop mips; 2-mip texture drops at most 1.
+        assert_eq!(texture_low_drop(&tex(1024, 1024, 1, 98, 0), 2), 0);
+        assert_eq!(texture_low_drop(&tex(1024, 1024, 2, 98, 0), 2), 1);
+        // Non-block-aligned halved dimension (516x512 BC7 -> 258x256 not multiple of 4): untouched.
+        assert_eq!(texture_low_drop(&tex(516, 512, 10, 98, 0), 1), 0);
     }
 
     /// A placed texture viewed from a later level has a host copy of that

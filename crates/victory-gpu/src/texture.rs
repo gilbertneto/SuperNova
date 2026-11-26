@@ -1184,16 +1184,17 @@ impl Staging {
         let there = |from: u64, to: u64| {
             to > from && to <= limit && committed(self.memory.wrapping_add(from as usize), (to - from) as usize)
         };
+        let min_level = first.max(u64::from(self.first));
         let mut held = 0u32;
         for (level, m) in mips.iter().enumerate().take(tail) {
             let end = if level == 0 { self.layout.slice_size } else { mips[level - 1].offset };
-            if level as u64 >= first && there(m.offset, end) {
+            if level as u64 >= min_level && there(m.offset, end) {
                 held |= 1 << level;
             }
         }
         if tail < mips.len() && there(0, self.layout.alignment.min(self.layout.slice_size)) {
             for level in tail..mips.len() {
-                if level as u64 >= first {
+                if level as u64 >= min_level {
                     held |= 1 << level;
                 }
             }
@@ -1838,15 +1839,22 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     // Asked before the table is locked: the sweep lets go of a staging
     // buffer with its texture's host side locked, in that order.
     let on_demand = crate::resource::host_tiled(resource).is_some();
+    let (memory, desc) = crate::resource::texture_memory(resource)?;
+    // Tiled textures keep `copy.base == 0` so SRVs never double-shift; drop
+    // top mips here (both staging memory and tile allocation) instead.
+    let low_drop = if on_demand {
+        crate::resource::texture_low_drop(&desc, crate::resource::texture_low())
+    } else {
+        0
+    };
     let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
     let map = map.get_or_insert_with(HashMap::new);
     if let Some(s) = map.get(&(resource as usize))
-        && s.first <= first.max(copy.base)
+        && s.first <= first.max(copy.base).max(low_drop)
         && s.serial == copy.serial
     {
         return Some(s.clone());
     }
-    let (memory, desc) = crate::resource::texture_memory(resource)?;
     let Some(layout) = crate::resource::texture_layout(&desc).map(|t| t.planes[0].layout.clone())
     else {
         once!(
@@ -1864,7 +1872,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     let d = unsafe { texture.GetDesc() };
     let level0 = copy.base;
     let mips = level0 + u32::from(d.MipLevels);
-    let first = crate::resource::read_from(&layout, first).max(level0).min(mips - 1);
+    let first = crate::resource::read_from(&layout, first.max(low_drop)).max(level0).min(mips - 1);
     let read = layout.bytes_from(first) as usize;
     let count = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
         mips - first

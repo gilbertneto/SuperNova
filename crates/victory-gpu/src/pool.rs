@@ -56,6 +56,8 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
             0
         } else if pressure {
             1
+        } else if crate::residency::limited_host_ram() {
+            limit.min(2)
         } else {
             limit
         };
@@ -63,9 +65,20 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     }
 }
 
+/// Cap idle spare texture blocks on low-VRAM GPUs (<= 9 GiB local budget,
+/// e.g. 8 GB cards) so empty 64 MiB heaps do not crowd out render targets.
+const SPARE_KEPT_LOW_VRAM: usize = 4;
+
 fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
+    const GIB: u64 = 1 << 30;
     match memory {
-        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => SPARE_KEPT,
+        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => {
+            if (GIB..=9 * GIB).contains(&budget) {
+                SPARE_KEPT_LOW_VRAM
+            } else {
+                SPARE_KEPT
+            }
+        }
         _ => SPARE,
     }
 }
@@ -96,9 +109,26 @@ pub(crate) fn on() -> bool {
 /// `indirect::tests::new_blocks_under_readers` never loses it). A block that
 /// every submission begun before its making has left behind ([`Ripe`]) has
 /// no such lists: pieces are cut from those first.
+fn default_ahead_for(vram_budget: Option<u64>) -> usize {
+    const GIB: u64 = 1 << 30;
+    match vram_budget {
+        Some(budget) if budget <= 9 * GIB => 2,
+        Some(budget) if budget <= 13 * GIB => 4,
+        _ => 12,
+    }
+}
+
 fn ahead() -> usize {
     static AHEAD: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *AHEAD.get_or_init(|| std::env::var("VICTORY_RIPE_BLOCKS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(12))
+    *AHEAD.get_or_init(|| {
+        std::env::var("VICTORY_RIPE_BLOCKS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or_else(|| {
+                let budget = crate::host::host().and_then(|h| h.video_memory()).map(|[b, ..]| b);
+                default_ahead_for(budget)
+            })
+    })
 }
 
 /// Submissions begun and finished ([`crate::host::submissions`]), and how
@@ -599,10 +629,18 @@ mod tests {
 
     #[test]
     fn empty_blocks_stay_while_the_card_has_room() {
+        const GIB: u64 = 1 << 30;
         assert_eq!(spares(Some([100, 84, 0, 0]), true), SPARE_KEPT);
+        assert_eq!(spares(Some([24 * GIB, 10 * GIB, 0, 0]), true), SPARE_KEPT);
+        assert_eq!(spares(Some([7 * GIB, 4 * GIB, 0, 0]), true), SPARE_KEPT_LOW_VRAM);
+        assert_eq!(spares(Some([7 * GIB, 6 * GIB, 0, 0]), true), SPARE);
         assert_eq!(spares(Some([100, 85, 0, 0]), true), SPARE);
         assert_eq!(spares(Some([100, 10, 0, 0]), false), SPARE);
         assert_eq!(spares(None, true), SPARE);
+        assert_eq!(default_ahead_for(Some(7 * GIB)), 2);
+        assert_eq!(default_ahead_for(Some(11 * GIB)), 4);
+        assert_eq!(default_ahead_for(Some(22 * GIB)), 12);
+        assert_eq!(default_ahead_for(None), 12);
     }
 
     #[test]
