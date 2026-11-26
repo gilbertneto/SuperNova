@@ -101,8 +101,8 @@ $settings = @{
     VICTORY_TEXTURE_KEEP         = '0'
     VICTORY_TEXTURE_ROOM_PERCENT = '80'
     VICTORY_CARD_BUFFERS_MIN_MB  = '1'
-    VICTORY_CARD_BUFFERS_MB      = '512'
-    VICTORY_CARD_WINDOWS_MB      = '512'
+    VICTORY_CARD_BUFFERS_MB      = '1280'
+    VICTORY_CARD_WINDOWS_MB      = '768'
     VICTORY_WINDOW_KB            = '512'
     VICTORY_WINDOW_TAILS         = '1'
     VICTORY_TEXTURE_STAGE_MB     = '64'
@@ -124,7 +124,13 @@ if ($Build -eq 'diag') {
 
 if ($Log) {
     $settings.VICTORY_CARD_ACCOUNTING = '1'
-    $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info'
+    if ($Build -eq 'diag') {
+        $settings.VICTORY_GPU_TIMING = '1'
+        $settings.VICTORY_COPY_STATS = '1'
+        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::copystat=info,victory_gpu::shadow=info'
+    } else {
+        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::shadow=info'
+    }
 }
 
 if ($Safe) {
@@ -132,6 +138,7 @@ if ($Safe) {
     $settings.VICTORY_LAND_ECHO       = '0'
     $settings.VICTORY_PLACED_ORDER    = '0'
     $settings.VICTORY_WAIT_RESIDENT   = '1'
+    $settings.VICTORY_CARD_BUFFERS_MB = '512'
     $settings.VICTORY_CARD_WINDOWS_MB = '0'
     $settings.VICTORY_TEXTURE_LOW     = '2'
 } else {
@@ -140,18 +147,20 @@ if ($Safe) {
     $settings.VICTORY_UPLOAD_AHEAD = '1'
 }
 
-foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
+foreach ($k in $More.Keys) { $settings[$k] = [string]$More[$k] }
 
 # Limpa variaveis VICTORY_* antigas desta janela e fixa os diretorios externos.
 $paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR'
 Get-ChildItem Env:VICTORY_* -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -notin $paths } |
-    ForEach-Object { Remove-Item "Env:$($_.Name)" }
+    ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process') }
 
-$env:VICTORY_GAME_DIR  = $GameDir
-$env:VICTORY_CACHE_DIR = $CacheDir
-$env:VICTORY_DATA_DIR  = $DataDir
-foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
+[Environment]::SetEnvironmentVariable('VICTORY_GAME_DIR',  $GameDir,  'Process')
+[Environment]::SetEnvironmentVariable('VICTORY_CACHE_DIR', $CacheDir, 'Process')
+[Environment]::SetEnvironmentVariable('VICTORY_DATA_DIR',  $DataDir,  'Process')
+foreach ($k in $settings.Keys) {
+    [Environment]::SetEnvironmentVariable($k, [string]$settings[$k], 'Process')
+}
 
 $Exe = (Resolve-Path $Exe).Path
 Push-Location $repoRoot
@@ -159,7 +168,9 @@ try {
     if ($Log) {
         $logFile = Join-Path $DataDir '..\frame-log.txt'
         Write-Host "Gravando telemetria em $logFile"
-        & $victory run $Exe --execute --console $Console *>&1 | Tee-Object -FilePath $logFile
+        $summary = ($settings.Keys | Sort-Object | ForEach-Object { "$_=$($settings[$_])" }) -join ' '
+        "play-3070ti.ps1: build=$Build console=$Console safe=$Safe $summary" | Out-File -FilePath $logFile -Encoding utf8
+        & $victory run $Exe --execute --console $Console *>&1 | Tee-Object -FilePath $logFile -Append
     } else {
         & $victory run $Exe --execute --console $Console
     }
