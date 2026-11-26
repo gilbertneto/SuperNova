@@ -101,10 +101,9 @@ $settings = @{
     VICTORY_TEXTURE_KEEP         = '0'
     VICTORY_TEXTURE_ROOM_PERCENT = '80'
     VICTORY_CARD_BUFFERS_MIN_MB  = '1'
-    VICTORY_CARD_BUFFERS_MB      = '1280'
-    VICTORY_CARD_WINDOWS_MB      = '768'
-    VICTORY_WINDOW_KB            = '512'
-    VICTORY_WINDOW_TAILS         = '1'
+    VICTORY_CARD_BUFFERS_MB      = '896'
+    VICTORY_CARD_WINDOWS_MB      = '0'
+    VICTORY_WINDOWS_BAR_MB       = '1024'
     VICTORY_TEXTURE_STAGE_MB     = '64'
 }
 
@@ -140,6 +139,7 @@ if ($Safe) {
     $settings.VICTORY_WAIT_RESIDENT   = '1'
     $settings.VICTORY_CARD_BUFFERS_MB = '512'
     $settings.VICTORY_CARD_WINDOWS_MB = '0'
+    $settings.VICTORY_WINDOWS_BAR_MB  = '0'
     $settings.VICTORY_TEXTURE_LOW     = '2'
 } else {
     $settings.VICTORY_THIN         = '1'
@@ -169,8 +169,10 @@ try {
         $logFile = Join-Path $DataDir '..\frame-log.txt'
         Write-Host "Gravando telemetria em $logFile"
         $summary = ($settings.Keys | Sort-Object | ForEach-Object { "$_=$($settings[$_])" }) -join ' '
-        "play-3070ti.ps1: build=$Build console=$Console safe=$Safe $summary" | Out-File -FilePath $logFile -Encoding utf8
-        & $victory run $Exe --execute --console $Console *>&1 | Tee-Object -FilePath $logFile -Append
+        & {
+            "play-3070ti.ps1: build=$Build console=$Console safe=$Safe $summary"
+            & $victory run $Exe --execute --console $Console *>&1
+        } | Tee-Object -FilePath $logFile
     } else {
         & $victory run $Exe --execute --console $Console
     }
