@@ -180,7 +180,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     const COPY_DEST: u32 = 0x400;
     const COPY_SOURCE: u32 = 0x800;
     // (All of its levels: the copy is level by level.)
-    crate::resource::want_level(placed, 0);
+    crate::resource::want_full(placed);
     let (Some(to), Some(from)) = (
         crate::resource::host_resource(placed),
         crate::resource::host_resource(source),
@@ -1842,7 +1842,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     let (memory, desc) = crate::resource::texture_memory(resource)?;
     // Tiled textures keep `copy.base == 0` so SRVs never double-shift; drop
     // top mips here (both staging memory and tile allocation) instead.
-    let low_drop = if on_demand {
+    let low_drop = if on_demand && !crate::resource::is_full_only(resource) {
         crate::resource::texture_low_drop(&desc, crate::resource::texture_low())
     } else {
         0

@@ -907,11 +907,30 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         let Some(list) = host_list(this) else {
             return;
         };
+        crate::resource::want_full(dst);
+        crate::resource::want_full(src);
         if let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
             crate::resource::host_resource(src),
         ) {
             if unlike(dst, src) {
+                return;
+            }
+            // SAFETY: live textures.
+            let (a, b) = unsafe { (to.GetDesc(), from.GetDesc()) };
+            if (a.Dimension, a.Width, a.Height, a.DepthOrArraySize, a.MipLevels, a.SampleDesc.Count)
+                != (b.Dimension, b.Width, b.Height, b.DepthOrArraySize, b.MipLevels, b.SampleDesc.Count)
+            {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| {
+                    tracing::warn!(
+                        ?dst,
+                        ?src,
+                        dst_desc = ?(a.Width, a.Height, a.MipLevels, a.Format.0),
+                        src_desc = ?(b.Width, b.Height, b.MipLevels, b.Format.0),
+                        "skipping CopyResource between host textures with mismatched dimensions/mips"
+                    );
+                });
                 return;
             }
             // Two title textures over the same memory have one host
@@ -1005,6 +1024,10 @@ extern "system" fn copy_texture_region(
         else {
             return;
         };
+        crate::resource::want_full(dst.resource);
+        if src.kind != FOOTPRINT {
+            crate::resource::want_full(src.resource);
+        }
         let Some(to) = crate::resource::host_resource(dst.resource) else {
             // Texture to buffer: a read back. The list copies the texels
             // into a host buffer of ours; once it has run they go to the
@@ -1147,6 +1170,45 @@ extern "system" fn copy_texture_region(
         ensure_state(list, dst.resource, COPY_DEST);
         let mut to_location = dst;
         to_location.resource = to.as_raw().cast_const().cast();
+        let subresource_count = |r: &windows::Win32::Graphics::Direct3D12::ID3D12Resource| {
+            use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+            // SAFETY: a live texture.
+            let d = unsafe { r.GetDesc() };
+            let slices = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+                1
+            } else {
+                u32::from(d.DepthOrArraySize).max(1)
+            };
+            let planes = if matches!(d.Format.0 as u32, 19..=22 | 44..=47) { 2 } else { 1 };
+            u32::from(d.MipLevels).max(1) * slices * planes
+        };
+        if dst.kind != FOOTPRINT && dst.footprint.offset as u32 >= subresource_count(to) {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::warn!(
+                    ?dst.resource,
+                    sub = dst.footprint.offset as u32,
+                    count = subresource_count(to),
+                    "skipping CopyTextureRegion with out-of-range destination subresource"
+                );
+            });
+            return;
+        }
+        if src.kind != FOOTPRINT
+            && let Some(from_tex) = crate::resource::host_resource(src.resource)
+            && src.footprint.offset as u32 >= subresource_count(from_tex)
+        {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::warn!(
+                    ?src.resource,
+                    sub = src.footprint.offset as u32,
+                    count = subresource_count(from_tex),
+                    "skipping CopyTextureRegion with out-of-range source subresource"
+                );
+            });
+            return;
+        }
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
         #[cfg(feature = "diagnostics")]
         {
@@ -1220,6 +1282,7 @@ fn read_back(
     // The title's buffer holds every row at its own pitch.
     let bytes = pitch * (rows - 1) + row;
     let data = buffer_range(dst.resource, dst.footprint.offset, bytes).ok_or("a destination outside its buffer")?;
+    crate::resource::want_full(src.resource);
     let texture = crate::resource::host_resource(src.resource).ok_or("no host texture")?;
     let buffer = host.read_back_buffer(size).ok_or("no read-back buffer")?;
     // As a texture source of any copy: what shaders wrote to a depth twin
@@ -1276,59 +1339,61 @@ extern "system" fn resolve(
     format: u32,
 ) {
     #[cfg(windows)]
-    if let Some(list) = host_list(this)
-        && let (Some(to), Some(from)) = (
+    if let Some(list) = host_list(this) {
+        crate::resource::want_full(dst);
+        crate::resource::want_full(src);
+        if let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
             crate::resource::host_resource(src),
-        )
-    {
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::Graphics::Direct3D12::{
-            D3D12_RESOLVE_MODE_AVERAGE, ID3D12GraphicsCommandList1,
-        };
-        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
-        use windows::core::Interface;
-        const RESOLVE_DEST: u32 = 0x1000;
-        const RESOLVE_SOURCE: u32 = 0x2000;
-        if unlike(dst, src) {
-            return;
-        }
-        // Depth textures shaders also write: what they wrote, first.
-        list.twin_use(dst, false, true);
-        list.twin_use(src, false, false);
-        // As for a copy (`crate::tiles`).
-        crate::texture::card_writes(list, dst, to, Some(dst_sub));
-        ensure_state(list, dst, RESOLVE_DEST);
-        ensure_state(list, src, RESOLVE_SOURCE);
-        crate::texture::host_written(dst);
-        #[cfg(feature = "diagnostics")]
-        list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
-        // SAFETY: an open list and live textures; the region is inside both.
-        unsafe {
-            let (a, b) = (to.GetDesc(), from.GetDesc());
-            let format = if crate::resource::stands_in(dst) { a.Format } else { DXGI_FORMAT(format as i32) };
-            if (a.Width, a.Height) == (b.Width, b.Height) {
-                list.list
-                    .ResolveSubresource(to, dst_sub, from, src_sub, format);
-            } else if let Ok(list1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
-                // The console clips a larger source to the destination.
-                let rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: a.Width.min(b.Width) as i32,
-                    bottom: a.Height.min(b.Height) as i32,
-                };
-                list1.ResolveSubresourceRegion(
-                    to,
-                    dst_sub,
-                    0,
-                    0,
-                    from,
-                    src_sub,
-                    Some(&rect),
-                    format,
-                    D3D12_RESOLVE_MODE_AVERAGE,
-                );
+        ) {
+            use windows::Win32::Foundation::RECT;
+            use windows::Win32::Graphics::Direct3D12::{
+                D3D12_RESOLVE_MODE_AVERAGE, ID3D12GraphicsCommandList1,
+            };
+            use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+            use windows::core::Interface;
+            const RESOLVE_DEST: u32 = 0x1000;
+            const RESOLVE_SOURCE: u32 = 0x2000;
+            if unlike(dst, src) {
+                return;
+            }
+            // Depth textures shaders also write: what they wrote, first.
+            list.twin_use(dst, false, true);
+            list.twin_use(src, false, false);
+            // As for a copy (`crate::tiles`).
+            crate::texture::card_writes(list, dst, to, Some(dst_sub));
+            ensure_state(list, dst, RESOLVE_DEST);
+            ensure_state(list, src, RESOLVE_SOURCE);
+            crate::texture::host_written(dst);
+            #[cfg(feature = "diagnostics")]
+            list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
+            // SAFETY: an open list and live textures; the region is inside both.
+            unsafe {
+                let (a, b) = (to.GetDesc(), from.GetDesc());
+                let format = if crate::resource::stands_in(dst) { a.Format } else { DXGI_FORMAT(format as i32) };
+                if (a.Width, a.Height) == (b.Width, b.Height) {
+                    list.list
+                        .ResolveSubresource(to, dst_sub, from, src_sub, format);
+                } else if let Ok(list1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
+                    // The console clips a larger source to the destination.
+                    let rect = RECT {
+                        left: 0,
+                        top: 0,
+                        right: a.Width.min(b.Width) as i32,
+                        bottom: a.Height.min(b.Height) as i32,
+                    };
+                    list1.ResolveSubresourceRegion(
+                        to,
+                        dst_sub,
+                        0,
+                        0,
+                        from,
+                        src_sub,
+                        Some(&rect),
+                        format,
+                        D3D12_RESOLVE_MODE_AVERAGE,
+                    );
+                }
             }
         }
     }

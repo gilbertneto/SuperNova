@@ -1227,6 +1227,9 @@ struct Hosted {
     wanted: std::sync::atomic::AtomicU32,
     /// The next host copy takes the place of one with fewer levels.
     grown: std::sync::atomic::AtomicBool,
+    /// Must keep all mip levels (`base == 0`), e.g. touched by a GPU copy/resolve
+    /// or format alias where full subresource coordinates are used.
+    full_only: std::sync::atomic::AtomicBool,
 }
 
 /// Whether a texture the title places in memory is read, kept and uploaded
@@ -1395,6 +1398,47 @@ static REPLACED: std::sync::Mutex<Vec<(u64, Made)>> = std::sync::Mutex::new(Vec:
 #[cfg(windows)]
 pub(crate) static HELD: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// Whether `this` is exempt from `VICTORY_TEXTURE_LOW` mip dropping (e.g.
+/// touched by a GPU copy/resolve or format alias).
+#[cfg(windows)]
+pub(crate) fn is_full_only(this: This) -> bool {
+    !this.is_null() && resource(this).host.full_only.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Ensures `this` has a full-resolution (`base == 0`) host copy before a GPU
+/// copy, resolve, read-back, or format alias that addresses original subresource
+/// indices and coordinates.
+#[cfg(windows)]
+pub(crate) fn want_full(this: This) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if this.is_null() {
+        return;
+    }
+    let r = resource(this);
+    if r.desc.dimension == BUFFER {
+        return;
+    }
+    let was_full = r.host.full_only.swap(true, Relaxed);
+    let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((host, _)) = made.as_ref() else {
+        r.host.wanted.store(0, Relaxed);
+        return;
+    };
+    if host.base == 0 {
+        if !was_full && host.tiled.is_some() {
+            crate::texture::unstage(this);
+        }
+        return;
+    }
+    r.host.wanted.store(0, Relaxed);
+    crate::texture::unstage(this);
+    r.host.grown.store(true, Relaxed);
+    HELD[2].fetch_add(1, Relaxed);
+    if let Some(old) = made.take() {
+        REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+    }
+}
+
 /// A view of the placed texture `this` that starts at level `first` is made
 /// or brought up to date: a host copy without that level is replaced by one
 /// with it (made and filled at the next use; the slots that show the old
@@ -1409,7 +1453,8 @@ pub(crate) fn want_level(this: This, first: u32) {
     if r.desc.dimension == BUFFER || !r.host.placed.load(Relaxed) {
         return;
     }
-    let target_first = first.max(texture_low_drop(&r.desc, texture_low()));
+    let low = if r.host.full_only.load(Relaxed) { 0 } else { texture_low_drop(&r.desc, texture_low()) };
+    let target_first = first.max(low);
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
     let Some((host, _)) = made.as_ref() else {
         r.host.wanted.fetch_min(target_first, Relaxed);
@@ -1613,17 +1658,25 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             && r.desc.depth_or_array_size == 1
             && r.desc.mip_levels > 1
             && r.desc.sample_count <= 1;
-        if shape_fits && r.host.placed.load(Relaxed) && crate::tiles::wanted() {
+        let placed = r.host.placed.load(Relaxed);
+        let full_only = r.host.full_only.load(Relaxed);
+        let low = if placed && !full_only {
+            texture_low_drop(&r.desc, texture_low())
+        } else {
+            0
+        };
+        if shape_fits && placed && crate::tiles::wanted() {
             let bytes = footprint(&r.desc).map_or(0, |f| f.size);
             let start = r.data() as u64;
             // What the upload can read: a console layout, no XOR mode
             // (`crate::texture` `staging`).
             let readable = texture_layout(&r.desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor());
             let partly = readable
-                && bytes >= crate::tiles::floor()
-                && (!crate::texture::committed(r.data().cast_const(), bytes as usize)
-                    || crate::descriptor::host::next_start(start, start.saturating_add(bytes)).is_some()
-                    || crate::descriptor::host::first_viewed(start).is_some_and(|first| first > 0));
+                && ((bytes >= crate::tiles::floor()
+                    && (!crate::texture::committed(r.data().cast_const(), bytes as usize)
+                        || crate::descriptor::host::next_start(start, start.saturating_add(bytes)).is_some()
+                        || crate::descriptor::host::first_viewed(start).is_some_and(|first| first > 0)))
+                    || (low > 0 && bytes >= (256 << 10)));
             let reserved = if partly { host_texture_as(&r.desc, r.host.state, clear, true) } else { None };
             let cut = reserved
                 .as_ref()
@@ -1638,13 +1691,14 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         }
         // The levels views show ([`held_only`]), those of the slots shaders
         // pick by index among them, plus optional `VICTORY_TEXTURE_LOW` drop
-        // for non-tiled textures. Tiled textures (`tiled.is_some()`) keep all
-        // mip indices on the reserved resource (`base == 0`) and drop top mips
-        // in `Staging` so views and uploads never double-shift mip indices.
+        // for placed non-tiled textures (never for committed/copy-target
+        // textures, where GPU CopyTextureRegion/CopyResource expect original
+        // dimensions and mip counts). Tiled textures (`tiled.is_some()`) keep
+        // `base == 0` on the reserved resource and drop top mips in `Staging`
+        // so views and uploads never double-shift mip indices.
         let mut base = 0;
-        if tiled.is_none() && shape_fits && alias_of(this).is_none() {
-            let low = texture_low_drop(&r.desc, texture_low());
-            let viewed_first = if r.host.placed.load(Relaxed) && held_only() {
+        if tiled.is_none() && shape_fits && placed && !full_only && alias_of(this).is_none() {
+            let viewed_first = if held_only() {
                 let wanted = r.host.wanted.load(Relaxed);
                 let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
                 let first = wanted.min(viewed);
@@ -2768,6 +2822,7 @@ fn hand_out_resource(
             placed: std::sync::atomic::AtomicBool::new(false),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
             grown: std::sync::atomic::AtomicBool::new(false),
+            full_only: std::sync::atomic::AtomicBool::new(false),
         },
     });
     // The host copy waits for the texture's first use ([`Hosted`]).
@@ -4684,5 +4739,33 @@ float4 lit() : SV_Target { return 1.0; }
         let d = unsafe { more.texture.GetDesc() };
         assert_eq!((more.base, d.Width, d.MipLevels), (0, 256, 9));
         assert!(more.serial != copy.serial && more.grown.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn want_full_promotes_and_pins_full_mip_chain_and_format_67_uses_r11g11b10() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        if crate::host::host().is_none() {
+            return;
+        }
+        assert_eq!(target_format(67), 26);
+        if !held_only() {
+            return;
+        }
+        // 512x512 BC7, ten levels, 4 KiB blocks.
+        let desc = [3u32, 0, 0, 0, 512, 0, 512, 0xa_0001, 98, 1, 0, 0x105, 0, 0];
+        let whole = placed_bytes(&desc).unwrap();
+        // SAFETY: memory of our own that stays.
+        let at = unsafe { VirtualAlloc(std::ptr::null(), whole as usize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        let texture = texture_at(at as u64, &desc).unwrap();
+        want_level(texture, 2);
+        let shrunk = host_copy(texture).unwrap();
+        assert_eq!(shrunk.base, 2);
+        want_full(texture);
+        assert!(is_full_only(texture));
+        let full = host_copy(texture).unwrap();
+        // SAFETY: a live texture.
+        let d = unsafe { full.texture.GetDesc() };
+        assert_eq!((full.base, d.Width, d.Height, d.MipLevels), (0, 512, 512, 10));
     }
 }
