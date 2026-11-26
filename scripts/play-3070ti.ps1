@@ -91,16 +91,20 @@ $settings = @{
     VICTORY_AMBIENT              = '0.8'
     VICTORY_AMBIENT_AIR          = '1.5'
 
-    # Ajustes NVIDIA Ampere / 8 GB VRAM
+    # Ajustes NVIDIA Ampere / 8 GB VRAM + 16 GB RAM
     VICTORY_CARD_AWAKE           = '0'
     VICTORY_KEEP_FREED           = '0'
+    VICTORY_WAIT_RESIDENT        = '0'
     VICTORY_LEVELS_ON_DEMAND     = '1'
     VICTORY_TEXTURE_LOW          = '1'
     VICTORY_RIPE_BLOCKS          = '2'
     VICTORY_TEXTURE_KEEP         = '0'
     VICTORY_TEXTURE_ROOM_PERCENT = '80'
-    VICTORY_CARD_BUFFERS_MIN_KB  = '64'
+    VICTORY_CARD_BUFFERS_MIN_MB  = '1'
     VICTORY_CARD_BUFFERS_MB      = '512'
+    VICTORY_CARD_WINDOWS_MB      = '512'
+    VICTORY_WINDOW_KB            = '512'
+    VICTORY_WINDOW_TAILS         = '1'
     VICTORY_TEXTURE_STAGE_MB     = '64'
 }
 
@@ -124,10 +128,12 @@ if ($Log) {
 }
 
 if ($Safe) {
-    $settings.VICTORY_UNDER_WIDE   = '0'
-    $settings.VICTORY_LAND_ECHO    = '0'
-    $settings.VICTORY_PLACED_ORDER = '0'
-    $settings.VICTORY_TEXTURE_LOW  = '2'
+    $settings.VICTORY_UNDER_WIDE      = '0'
+    $settings.VICTORY_LAND_ECHO       = '0'
+    $settings.VICTORY_PLACED_ORDER    = '0'
+    $settings.VICTORY_WAIT_RESIDENT   = '1'
+    $settings.VICTORY_CARD_WINDOWS_MB = '0'
+    $settings.VICTORY_TEXTURE_LOW     = '2'
 } else {
     $settings.VICTORY_THIN         = '1'
     $settings.VICTORY_JOIN_PARTS   = '8'
