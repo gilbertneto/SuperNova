@@ -3259,14 +3259,54 @@ impl State {
         }
     }
 
-    /// The stand-in for the indirect light after a dispatch of `p`
+    /// The stand-in for the indirect light and reflections after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, DEPTH, LIGHT, RADIANCE, Role, Views};
+        use crate::ambient::{
+            AIR, DEPTH, LIGHT, MISS_ALPHA, MISS_DEPTH, MISS_LIGHT, MISS_OPAQUE, MISS_WATER,
+            MissNote, RADIANCE, Role, Views,
+        };
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
-        let Some(heap) = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This).host()).flatten()
+        let layer = match role {
+            Role::Miss => t
+                .used
+                .iter()
+                .find(|u| u.root == RootType::Constants)
+                .and_then(|u| match self.roots_ref(true).get(usize::from(u.slot)) {
+                    Some(Root::Constants(c)) => c.first().copied(),
+                    _ => None,
+                })
+                .unwrap_or(u32::MAX),
+            _ => 0,
+        };
+        let mut bound = None;
+        if role == Role::Miss && layer != MISS_OPAQUE {
+            if layer == MISS_ALPHA {
+                match crate::ambient::alpha() {
+                    crate::ambient::Alpha::Estimate => {}
+                    crate::ambient::Alpha::Bound(multiple) => bound = Some(multiple),
+                    crate::ambient::Alpha::Title => {
+                        crate::ambient::note_miss(MissNote::Water);
+                        return false;
+                    }
+                }
+            } else if layer == MISS_WATER {
+                if let Some(multiple) = crate::ambient::water_bound() {
+                    bound = Some(multiple);
+                } else {
+                    crate::ambient::note_miss(MissNote::Water);
+                    return false;
+                }
+            } else {
+                crate::ambient::note_miss(MissNote::Water);
+                return false;
+            }
+        }
+        let Some(heap) = (self.heaps[0] != 0)
+            .then(|| crate::descriptor::heap(self.heaps[0] as This).host())
+            .flatten()
         else {
             return false;
         };
@@ -3290,33 +3330,111 @@ impl State {
             let desc = unsafe { host.GetDesc() };
             Some((desc, heap.gpu_handle((start + offset * 4) / 32)))
         };
+        let scan = |kind: ResourceType, want: &dyn Fn(&D3D12_RESOURCE_DESC) -> bool| {
+            for u in t
+                .used
+                .iter()
+                .filter(|u| u.kind == kind && u.root == RootType::Table)
+            {
+                if let Some((d, h)) = entry(kind, (u.slot, u.table_offset_dwords))
+                    && want(&d)
+                {
+                    return Some((d, h));
+                }
+            }
+            None
+        };
+        let depth_like = |d: &D3D12_RESOURCE_DESC| {
+            use windows::Win32::Graphics::Dxgi::Common::{
+                DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R32_FLOAT,
+                DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32G8X24_TYPELESS,
+            };
+            d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                && matches!(
+                    d.Format,
+                    DXGI_FORMAT_R32_TYPELESS
+                        | DXGI_FORMAT_R32_FLOAT
+                        | DXGI_FORMAT_D32_FLOAT
+                        | DXGI_FORMAT_R32G8X24_TYPELESS
+                        | DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+                )
+        };
         let at = match role {
             Role::Resolve => LIGHT,
             Role::Radiance => RADIANCE,
             Role::Air => AIR,
+            Role::Miss => MISS_LIGHT,
         };
         let image = entry(ResourceType::Uav, at);
         let depth = match role {
             Role::Resolve => entry(ResourceType::Srv, DEPTH),
+            Role::Miss => entry(ResourceType::Srv, MISS_DEPTH)
+                .filter(|(d, _)| {
+                    depth_like(d)
+                        && image.as_ref().is_some_and(|(i, _)| {
+                            d.Width.abs_diff(i.Width * 2) <= 1
+                                && u64::from(d.Height).abs_diff(u64::from(i.Height) * 2) <= 1
+                        })
+                })
+                .or_else(|| {
+                    let half = image.as_ref().map(|(d, _)| (d.Width, d.Height));
+                    scan(ResourceType::Srv, &|d| {
+                        depth_like(d)
+                            && half.is_some_and(|(w, h)| {
+                                d.Width.abs_diff(w * 2) <= 1
+                                    && u64::from(d.Height).abs_diff(u64::from(h) * 2) <= 1
+                            })
+                    })
+                }),
             Role::Radiance | Role::Air => image,
         };
+        if role == Role::Miss && image.is_some() && depth.is_none() && bound.is_none() {
+            bound = crate::ambient::opaque_bound();
+        }
+        let depth = if bound.is_some() { depth.or(image) } else { depth };
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
+            if role == Role::Miss {
+                crate::ambient::note_miss(MissNote::NotReady);
+            }
             return false;
         };
         // (R32_UINT holding R9G9B9E5; R11G11B10_FLOAT.)
         let format = if role == Role::Resolve { 42 } else { 26 };
         let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-        if of.Format.0 != format || (seen.Width, seen.Height) != (of.Width, of.Height) || volume != (role == Role::Air) {
+        let sizes = match role {
+            Role::Miss if bound.is_some() => true,
+            Role::Miss => {
+                depth_like(&seen)
+                    && seen.Width >= of.Width
+                    && seen.Height >= of.Height
+                    && seen.Width <= of.Width * 4
+            }
+            _ => (seen.Width, seen.Height) == (of.Width, of.Height),
+        };
+        if of.Format.0 != format || !sizes || volume != (role == Role::Air) {
             once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
+            if role == Role::Miss {
+                crate::ambient::note_miss(MissNote::NotReady);
+            }
             return false;
         }
-        crate::ambient::after(list, role, &Views {
-            image,
-            depth,
-            size: [of.Width as u32, of.Height],
-            slices: u32::from(of.DepthOrArraySize),
-        })
+        let ran = crate::ambient::after(
+            list,
+            role,
+            &Views {
+                image,
+                depth,
+                size: [of.Width as u32, of.Height],
+                slices: u32::from(of.DepthOrArraySize),
+                depth_size: [seen.Width as u32, seen.Height],
+                bound,
+            },
+        );
+        if ran && role == Role::Miss {
+            crate::ambient::note_miss(MissNote::Ran(layer, bound.is_some()));
+        }
+        ran
     }
 
     /// What a draw or dispatch runs, for the device-removed report
@@ -4486,6 +4604,15 @@ impl State {
             self.buffers_written();
         } else {
             self.drew(Some(p));
+        }
+        // The stand-in for reflections after indirect `CS_RayMiss` dispatches.
+        if kind == DISPATCH
+            && let Some(role @ crate::ambient::Role::Miss) = p.stages.first().and_then(|s| s.shader.ambient)
+            && crate::ambient::on()
+            && self.ambient(list, p, role)
+        {
+            self.host_pipeline = 0;
+            self.host_roots[1] = 0;
         }
         // The scratch buffer stays readable as arguments: the next draw of
         // the window reads it with no barrier, and the next clamp moves it
