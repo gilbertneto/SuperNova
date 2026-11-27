@@ -92,14 +92,13 @@ $settings = @{
     VICTORY_LEAVE_OUT            = '02384a60fda6f2d0,731a39171b568298'
 
     # Iluminacao ambiente e reflexos sem Ray Tracing:
-    # - VICTORY_AMBIENT_ONCE=1 evita realimentacao em ambientes externos claros (agua/ceu).
-    # - VICTORY_AMBIENT_SPECULAR=1 + _WATER=6 limita o brilho estourado do ceu (10-30x) nos reflexos
-    #   de CS_RayMiss (agua, pisos e vidros) sem gerar manchas escuras.
+    # - VICTORY_AMBIENT_SPECULAR=1 aplica reflexo estimado em opacos e teto de ceu no alpha,
+    #   deixando a agua (MISS_WATER) refletir o ceu normalmente (como no VIctory-NVIDIA).
+    # - VICTORY_WATER_LIGHT (padrao 1) + VICTORY_LDS_INIT_HOIST (padrao 1) habilitam os
+    #   volumetricos turquesa da agua sem blocos escuros ao redor de barcos, margens e pontes.
     VICTORY_AMBIENT              = '0.8'
-    VICTORY_AMBIENT_AIR          = '1.0'
-    VICTORY_AMBIENT_ONCE         = '1'
+    VICTORY_AMBIENT_AIR          = '1.2'
     VICTORY_AMBIENT_SPECULAR     = '1'
-    VICTORY_AMBIENT_SPECULAR_WATER = '6'
     VICTORY_AMBIENT_SETTLE       = '250,3,2.5'
 
     # Ajustes NVIDIA Ampere / 8 GB VRAM + 16 GB RAM
