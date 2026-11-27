@@ -101,20 +101,29 @@ $settings = @{
     VICTORY_AMBIENT_SPECULAR     = '1'
     VICTORY_AMBIENT_SETTLE       = '250,3,2.5'
 
-    # Ajustes NVIDIA Ampere / 8 GB VRAM + 16 GB RAM
+    # Ajustes NVIDIA Ampere / 8 GB VRAM + 16 GB RAM:
+    # - Mantem host::vram_keep ativo (VICTORY_TEXTURE_KEEP nao definido) para nao despejar
+    #   dezenas de milhares de texturas durante transicoes/cutscenes enquanto ha >1 GB de VRAM livre.
     VICTORY_CARD_AWAKE           = '0'
     VICTORY_KEEP_FREED           = '0'
     VICTORY_WAIT_RESIDENT        = '0'
     VICTORY_LEVELS_ON_DEMAND     = '1'
     VICTORY_TEXTURE_LOW          = '1'
     VICTORY_RIPE_BLOCKS          = '2'
-    VICTORY_TEXTURE_KEEP         = '0'
     VICTORY_TEXTURE_ROOM_PERCENT = '88'
     VICTORY_CARD_BUFFERS_MIN_MB  = '1'
     VICTORY_CARD_BUFFERS_MB      = '896'
     VICTORY_CARD_WINDOWS_MB      = '0'
     VICTORY_WINDOWS_BAR_MB       = '1024'
     VICTORY_TEXTURE_STAGE_MB     = '64'
+}
+
+# PCs com 16 GB de RAM ou menos (VIctory-NVIDIA PR #321): recorta as janelas de copias de host
+# em grade de 1 MiB (reduz ~800 MB de commit RAM e alivia o throttle de prefetch de texturas).
+$ramGb = try { (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB } catch { 0 }
+if ($ramGb -gt 0 -and $ramGb -le 16.5) {
+    $settings.VICTORY_WINDOW_KB    = '1024'
+    $settings.VICTORY_WINDOW_TAILS = '1'
 }
 
 if ($Console -eq 'series-s') {
