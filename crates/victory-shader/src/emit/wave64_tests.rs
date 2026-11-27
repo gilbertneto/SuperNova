@@ -812,3 +812,105 @@ fn the_console_threads_of_a_two_dimensional_group_are_each_given_once() {
     }
     eprintln!("ran on the hardware device: 64 of 64 console threads, each once");
 }
+
+/// The water tile programs' LDS accumulator pattern (`CS_TransmissionVolumetrics_Tiled`):
+/// thread 0 alone stores the starting maximum (`max_start`, dword 0) and minimum (`-1`, dword 1),
+/// then every active thread `ds_max_u32`s and `ds_min_u32`s `v0 + 10` in and reads both back.
+/// When `skip_t0` is true, thread 0 returns early before the store so only the hoisted entry
+/// initialisation (`VICTORY_LDS_INIT_HOIST`) sets the starting values.
+fn tile_min_max(max_start: u32, stray: bool, atomics: bool, skip_t0: bool) -> NativeProgram {
+    let mut body = Vec::new();
+    if skip_t0 {
+        // Active threads are only v0 > 0 (thread 0 skips the whole body, including its init).
+        body.push(0x7DAA_0080); // v_cmpx_ne_u32 exec, 0, v0 (op 0xd5)
+    }
+    body.extend([
+        0xBE8C_047E,           // s_mov_b64 s[12:13], exec
+        0x7DA4_0080,           // v_cmpx_eq_u32 exec, 0, v0 (op 0xd2)
+        0x7E06_02FF,
+        max_start,             // v_mov_b32 v3, max_start
+        0x7E08_02C1,           // v_mov_b32 v4, -1
+        0x7E0A_0280,           // v_mov_b32 v5, 0
+        0xD838_0100,
+        0x0004_0305,           // ds_write2_b32 v5, v3, v4 offset1:1
+        0xBEFE_040C,           // s_mov_b64 exec, s[12:13]
+        0x7E0A_0280,           // v_mov_b32 v5, 0
+        0x4A04_008A,           // v_add_nc_u32 v2, 10, v0
+    ]);
+    if stray {
+        body.extend([0xD834_0000, 0x0000_0000]); // ds_write_b32 v0, v0
+    }
+    if atomics {
+        body.extend([
+            0xD81C_0004,
+            0x0000_0205, // ds_min_u32 v5, v2 offset:4
+            0xD820_0000,
+            0x0000_0205, // ds_max_u32 v5, v2
+        ]);
+    }
+    body.extend([
+        0xD8DC_0100,
+        0x0600_0005, // ds_read2_b32 v[6:7], v5 offset1:1
+        0x38 << 26 | 0x1C << 18,
+        0x80 << 24 | 2 << 16 | 6 << 8, // buffer_store_dword v6, off, s[8:11], 0
+        0x38 << 26 | 0x1C << 18 | 4,
+        0x80 << 24 | 2 << 16 | 7 << 8, // buffer_store_dword v7, off, s[8:11], 0 offset:4
+    ]);
+    let mut program = native(&body);
+    if let StageIo::Cs(cs) = &mut program.io {
+        cs.rsrc2 |= 1 << 15; // 512 bytes LDS (128 dwords)
+    }
+    program
+}
+
+#[test]
+fn accumulator_inits_are_hoisted_to_the_start() {
+    let hoists = |program: NativeProgram| {
+        let p = crate::spill::build(&program).expect("spill::build");
+        lower::lds_init_hoists(&p, 128)
+    };
+    assert_eq!(hoists(tile_min_max(0, false, true, false)), [(0, 0), (1, u32::MAX)]);
+    // A start value that is not the maximum's identity stays unhoisted.
+    assert_eq!(hoists(tile_min_max(5, false, true, false)), [(1, u32::MAX)]);
+    // Plain stores without atomics are not accumulators.
+    assert_eq!(hoists(tile_min_max(0, false, false, false)), []);
+    // Any dynamic LDS write disables hoisting conservatively.
+    assert_eq!(hoists(tile_min_max(0, true, true, false)), []);
+
+    // Hardware check: thread 0 skips its store, yet every active thread (1..63)
+    // still sees max = 73 and min = 11 because entry hoisting initialised LDS.
+    let program = tile_min_max(0, false, true, true);
+    let p = crate::spill::build(&program).expect("spill::build");
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let shader = lowered_on(&program, &p, &HashSet::new(), 32).expect("lower");
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        let mut copy = shader.dxil.clone();
+        v.validate(&mut copy).expect("DXIL validation failed");
+    }
+    let Ok(host) = Host::new(false) else {
+        eprintln!("no SM 6.6 hardware device; not run");
+        return;
+    };
+    let (root, pso) = match host.compute_pipeline(&shader) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("the hardware device does not take this program: {e}; not run");
+            return;
+        }
+    };
+    let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+    let out = host
+        .dispatch(
+            &root,
+            &pso,
+            &Dispatch {
+                roots: vec![(0, Root::Constants(ud))],
+                views: &[View::RawUav(4)],
+                samplers: &[],
+                groups: [1, 1, 1],
+            },
+        )
+        .unwrap_or_else(|e| panic!("dispatch failed: {e}"));
+    assert_eq!(out[0][0], 73, "hoisted max over threads 1..63 (10+t)");
+    assert_eq!(out[0][1], 11, "hoisted min over threads 1..63 (10+t)");
+}
