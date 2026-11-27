@@ -79,6 +79,8 @@ fn build() -> [u8; 32] {
             "VICTORY_NAN_GUARD",
             "VICTORY_WATER_LIGHT",
             "VICTORY_LDS_INIT_HOIST",
+            "VICTORY_WATER_TILE_SLOTS",
+            "VICTORY_WAVE_LOOP_SKIPS",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
