@@ -88,14 +88,18 @@ $settings = @{
     VICTORY_TITLE_PRIORITIES     = '0'
     VICTORY_SHOW_AFTER           = '1'
     VICTORY_SKIP_PIPELINES       = 'none'
+    # Descarta o passe de heat-haze (borroes na agua) e o defrag do decal heap (~5-11 ms de GPU)
+    VICTORY_LEAVE_OUT            = '02384a60fda6f2d0,731a39171b568298'
 
-    # Iluminacao ambiente sem Ray Tracing:
-    # - VICTORY_AMBIENT_MOST=0 substitui os blocos pixelados dos screen probes sem RT pela
-    #   estimativa suave por pixel (elimina quadrados gigantes piscando e estouros brancos).
-    # - VICTORY_AMBIENT_AIR baixo reduz o veu/borramento volumetrico em interiores.
-    VICTORY_AMBIENT              = '0.6'
-    VICTORY_AMBIENT_MOST         = '0'
-    VICTORY_AMBIENT_AIR          = '0.25'
+    # Iluminacao ambiente e reflexos sem Ray Tracing:
+    # - VICTORY_AMBIENT_ONCE=1 evita realimentacao em ambientes externos claros (agua/ceu).
+    # - VICTORY_AMBIENT_SPECULAR=1 + _WATER=6 limita o brilho estourado do ceu (10-30x) nos reflexos
+    #   de CS_RayMiss (agua, pisos e vidros) sem gerar manchas escuras.
+    VICTORY_AMBIENT              = '0.8'
+    VICTORY_AMBIENT_AIR          = '1.0'
+    VICTORY_AMBIENT_ONCE         = '1'
+    VICTORY_AMBIENT_SPECULAR     = '1'
+    VICTORY_AMBIENT_SPECULAR_WATER = '6'
     VICTORY_AMBIENT_SETTLE       = '250,3,2.5'
 
     # Ajustes NVIDIA Ampere / 8 GB VRAM + 16 GB RAM
@@ -133,9 +137,9 @@ if ($Log) {
     if ($Build -eq 'diag') {
         $settings.VICTORY_GPU_TIMING = '1'
         $settings.VICTORY_COPY_STATS = '1'
-        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::copystat=info,victory_gpu::shadow=info,victory_gpu::watch=info,victory_gpu::port_journal=info,victory_gpu::port_cbv=info'
+        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::copystat=info,victory_gpu::shadow=info,victory_gpu::watch=info,victory_gpu::port_journal=info,victory_gpu::port_cbv=info,victory_gpu::ambient=info'
     } else {
-        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::shadow=info,victory_gpu::watch=info,victory_gpu::port_journal=info,victory_gpu::port_cbv=info'
+        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::shadow=info,victory_gpu::watch=info,victory_gpu::port_journal=info,victory_gpu::port_cbv=info,victory_gpu::ambient=info'
     }
 }
 
