@@ -178,7 +178,7 @@ pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderErr
             offset: machine.offset,
             what: "unknown opcode",
         })?;
-        let mut fields = machine.fields(wave64);
+        let mut fields = lane_wrapped_fields(&machine, name, wave64);
         // A move to or from a scalar parked in a VGPR lane (`unspill`): its register
         // codes may be ones the machine word cannot hold.
         if let Ok(k) = parked.binary_search_by_key(&n, |m| m.0)
@@ -266,6 +266,28 @@ pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderErr
 /// a scalar later, say. Where that keeps a pair from being one, each life of a
 /// lane (the saves that reach a restore in common, and those restores) is a
 /// store of its own.
+/// The fields of `inst`, a constant lane of `v_readlane_b32` / `v_writelane_b32` taken
+/// modulo the wave as the console takes it (S1[4:0] in wave32, S1[5:0] in wave64), before any
+/// pass matches a write to a read: in wave32 lanes 36 and 4 are one slot (`unspill`).
+fn lane_wrapped_fields(inst: &gfx10::Instruction, name: &str, wave64: bool) -> Fields {
+    let mut fields = inst.fields(wave64);
+    if matches!(name, "v_readlane_b32" | "v_writelane_b32")
+        && let Fields::Valu(v) = &mut fields
+        && let Some(lane) = v.src.get_mut(1)
+    {
+        let constant = match *lane {
+            Operand::Const(code) => crate::resource::inline(code),
+            Operand::Literal(value) => Some(value),
+            _ => None,
+        };
+        if let Some(value) = constant {
+            let mask = if wave64 { 63 } else { 31 };
+            *lane = Operand::Const(128 + (value & mask) as u8);
+        }
+    }
+    fields
+}
+
 fn unspill(
     list: &mut [gfx10::Instruction],
     flows: &[Flow],
@@ -304,7 +326,7 @@ fn unspill(
     let mut read: Vec<Vec<u8>> = Vec::with_capacity(list.len());
     for inst in list.iter() {
         let Some(name) = inst.name() else { return Vec::new() };
-        let fields = inst.fields(wave64);
+        let fields = lane_wrapped_fields(inst, name, wave64);
         let park = parked(inst, &fields);
         let Ok(effects) = effects(inst, &fields, name, lanes, vgprs) else {
             return Vec::new();
