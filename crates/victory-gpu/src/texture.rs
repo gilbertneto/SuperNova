@@ -908,15 +908,37 @@ impl PreludeUpload {
     /// `self.copy.texture` must already be in `D3D12_RESOURCE_STATE_COPY_DEST`.
     pub(crate) fn record(&self, cmd_list: &ID3D12GraphicsCommandList) {
         let texture = &self.copy.texture;
+        let Some(base_sub) = self.staging.first.checked_sub(self.staging.level0) else {
+            return;
+        };
+        // SAFETY: a live host texture resource.
+        let desc = unsafe { texture.GetDesc() };
+        let max_subresources = u32::from(desc.MipLevels)
+            * if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+                1
+            } else {
+                u32::from(desc.DepthOrArraySize)
+            };
         // The staging buffer lives as long as `self.staging`, which the list's
         // deferred steps hold until the list is reset after GPU completion.
         for (i, footprint) in self.staging.footprints.iter().enumerate() {
+            let subresource = base_sub + i as u32;
+            if subresource >= max_subresources {
+                once!(
+                    subresource,
+                    max_subresources,
+                    first = self.staging.first,
+                    level0 = self.staging.level0,
+                    "prelude texture upload skipped out-of-range subresource"
+                );
+                break;
+            }
             let to = D3D12_TEXTURE_COPY_LOCATION {
                 // SAFETY: a borrowed pointer the location never releases.
                 pResource: unsafe { std::mem::transmute_copy(texture) },
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                    SubresourceIndex: self.staging.first - self.staging.level0 + i as u32,
+                    SubresourceIndex: subresource,
                 },
             };
             let from = D3D12_TEXTURE_COPY_LOCATION {

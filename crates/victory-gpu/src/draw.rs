@@ -2676,6 +2676,14 @@ impl State {
         if sync.is_none() {
             BAKE_SERVED.store(0, Ordering::Relaxed);
         }
+        // Flush synchronous bake uploads in bounded chunks so an open-world
+        // bake pass never piles hundreds of MB of staging buffers or thousands
+        // of `CopyTextureRegion` commands onto a single prelude allocator
+        // (prevents E_OUTOFMEMORY / driver allocator null-deref on 16 GB RAM).
+        const BAKE_CHUNK_UPLOADS: usize = 48;
+        const BAKE_CHUNK_BYTES: u64 = 24 << 20;
+        let mut chunk_uploads: usize = 0;
+        let mut chunk_bytes: u64 = 0;
         let mut served = true;
         for (pos, (index, write)) in due.into_iter().enumerate() {
             if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
@@ -3059,6 +3067,24 @@ impl State {
                     host.texture_slot_recheck(index, write, frame + again_in, (at, len), print, 0, frame);
                 }
                 None => host.texture_slot_done(index, write, again),
+            }
+            if sync.is_some() {
+                chunk_uploads += 1;
+                chunk_bytes += bytes;
+                if (chunk_uploads >= BAKE_CHUNK_UPLOADS || chunk_bytes >= BAKE_CHUNK_BYTES)
+                    && list.has_recorded_work()
+                    && let (Some(gpu), Some(sync)) = (crate::host::host(), sync.as_deref_mut())
+                {
+                    list.close();
+                    gpu.execute_sync_internal(list);
+                    list.reset();
+                    for (pub_index, pub_handle, pub_key) in sync.publish.drain(..) {
+                        let _ = host.publish_uploaded_slot(pub_index, pub_handle, pub_key);
+                    }
+                    sync.keep.clear();
+                    chunk_uploads = 0;
+                    chunk_bytes = 0;
+                }
             }
         }
         if sync.is_none() && baking && served {
