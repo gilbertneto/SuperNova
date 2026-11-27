@@ -112,6 +112,26 @@ fn air() -> f32 {
     })
 }
 
+/// Upper bound on what the title's own screen-probe resolve left behind, as a
+/// multiple of our smooth indirect estimate (`VICTORY_AMBIENT_MOST=<multiple>`;
+/// unset: `4.0`; `0`: replace the blocky untraced screen-probe tiles completely
+/// with our smooth crease-shaded estimate).
+fn parse_most(set: &str) -> f32 {
+    let set = set.trim();
+    if set.is_empty() {
+        return 4.0;
+    }
+    set.parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map_or(4.0, |v| v.max(0.0))
+}
+
+fn most() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| parse_most(&std::env::var("VICTORY_AMBIENT_MOST").unwrap_or_default()))
+}
+
 /// How the slow mean of the light around follows the frames
 /// (`VICTORY_AMBIENT_SETTLE=<time constant in ms>[,<jump factor>[,<fresh
 /// seconds>]]`; unset: 250,3; 0: 0.04 of the way a frame, as before, which is 25
@@ -403,6 +423,12 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    // When `most <= 0`, discard the untraced 16x16/32x32 screen-probe tiles
+    // completely so blocky light/shadow artifacts cannot bleed through.
+    if (most <= 0.0) {
+        light[p] = pack(found);
+        return;
+    }
     float3 was = unpack(light[p]);
     // Filter magenta garbage probes left by uninitialized/corrupted probe memory.
     if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
@@ -548,7 +574,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[6] = views.size[0];
     words[7] = views.size[1];
     words[8] = follow(role).to_bits();
-    words[9] = 4.0f32.to_bits();
+    words[9] = most().to_bits();
     words[10] = air().to_bits();
     words[11] = settle().map_or(0.0, |s| s.jump).to_bits();
     words[12] = settle().map_or(0.0, |s| s.fresh).to_bits();
@@ -619,6 +645,15 @@ mod tests {
             parse_settle("300"),
             Some(Settle { ms: 300.0, jump: 3.0, fresh: 0.0 })
         );
+    }
+
+    #[test]
+    fn most_settings() {
+        assert_eq!(parse_most(""), 4.0);
+        assert_eq!(parse_most("0"), 0.0);
+        assert_eq!(parse_most("-2.0"), 0.0);
+        assert_eq!(parse_most("1.5"), 1.5);
+        assert_eq!(parse_most("nan"), 4.0);
     }
 
     #[test]

@@ -82,16 +82,21 @@ $settings = @{
     VICTORY_CARD_STEPS           = '2'
     VICTORY_PLACED_ORDER         = '1'
     VICTORY_COPY_BESIDE          = '1'
-    VICTORY_BAKE_TEXTURES_MS     = '5000'
+    VICTORY_BAKE_TEXTURES_MS     = '2500'
     VICTORY_TEXTURE_NO_WAIT      = '1'
     VICTORY_MAP_THREADS          = '1'
     VICTORY_TITLE_PRIORITIES     = '0'
     VICTORY_SHOW_AFTER           = '1'
     VICTORY_SKIP_PIPELINES       = 'none'
 
-    # Iluminacao ambiente sem Ray Tracing (AMBIENT_AIR baixo reduz o veu marrom em interiores)
-    VICTORY_AMBIENT              = '0.8'
-    VICTORY_AMBIENT_AIR          = '0.4'
+    # Iluminacao ambiente sem Ray Tracing:
+    # - VICTORY_AMBIENT_MOST=0 substitui os blocos pixelados dos screen probes sem RT pela
+    #   estimativa suave por pixel (elimina quadrados gigantes piscando e estouros brancos).
+    # - VICTORY_AMBIENT_AIR baixo reduz o veu/borramento volumetrico em interiores.
+    VICTORY_AMBIENT              = '0.6'
+    VICTORY_AMBIENT_MOST         = '0'
+    VICTORY_AMBIENT_AIR          = '0.25'
+    VICTORY_AMBIENT_SETTLE       = '250,3,2.5'
 
     # Ajustes NVIDIA Ampere / 8 GB VRAM + 16 GB RAM
     VICTORY_CARD_AWAKE           = '0'
