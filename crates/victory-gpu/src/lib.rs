@@ -44,6 +44,8 @@ mod indirect;
 #[cfg(windows)]
 mod inplace;
 #[cfg(windows)]
+mod port_cbv;
+#[cfg(windows)]
 mod port_journal;
 #[cfg(windows)]
 mod land;
