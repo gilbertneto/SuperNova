@@ -128,9 +128,9 @@ if ($Log) {
     if ($Build -eq 'diag') {
         $settings.VICTORY_GPU_TIMING = '1'
         $settings.VICTORY_COPY_STATS = '1'
-        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::copystat=info,victory_gpu::shadow=info'
+        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::copystat=info,victory_gpu::shadow=info,victory_gpu::watch=info,victory_gpu::port_journal=info,victory_gpu::port_cbv=info'
     } else {
-        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::shadow=info'
+        $settings.VICTORY_LOG = 'warn,victory_gpu::host=info,victory_gpu::resource=info,victory_gpu::residency=info,victory_gpu::shadow=info,victory_gpu::watch=info,victory_gpu::port_journal=info,victory_gpu::port_cbv=info'
     }
 }
 
@@ -144,10 +144,14 @@ if ($Safe) {
     $settings.VICTORY_CARD_WINDOWS_MB = '0'
     $settings.VICTORY_WINDOWS_BAR_MB  = '0'
     $settings.VICTORY_TEXTURE_LOW     = '2'
+    $settings.VICTORY_PORT_GUARD      = '0'
+    $settings.VICTORY_PORT_JOURNAL    = '0'
 } else {
-    $settings.VICTORY_THIN         = '1'
-    $settings.VICTORY_JOIN_PARTS   = '8'
-    $settings.VICTORY_UPLOAD_AHEAD = '1'
+    $settings.VICTORY_THIN            = '1'
+    $settings.VICTORY_JOIN_PARTS      = '8'
+    $settings.VICTORY_UPLOAD_AHEAD    = '1'
+    $settings.VICTORY_PORT_GUARD      = '1'
+    $settings.VICTORY_PORT_JOURNAL    = '1'
 }
 
 foreach ($k in $More.Keys) { $settings[$k] = [string]$More[$k] }
