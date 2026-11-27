@@ -3213,6 +3213,9 @@ impl State {
             once!("a dispatch with a graphics pipeline");
             return;
         }
+        if self.sky_miss_left_out(p) {
+            return;
+        }
         if !self.bind(list, p, true) || (self.planes_due(list) && !self.bind(list, p, true)) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             // A stage of the structure builder that cannot be bound is a
@@ -3259,6 +3262,33 @@ impl State {
         }
     }
 
+    /// Which surfaces a dispatch of the reflections' miss program (`CS_RayMiss`) is of: its first
+    /// root constant (`crate::ambient::MISS_OPAQUE`, `MISS_ALPHA`, then water's); `u32::MAX` if unknown.
+    fn miss_layer(&self, p: &HostPipeline) -> u32 {
+        p.stages
+            .first()
+            .map(|s| s.translated())
+            .and_then(|t| t.used.iter().find(|u| u.root == RootType::Constants))
+            .and_then(|u| match self.roots_ref(true).get(usize::from(u.slot)) {
+                Some(Root::Constants(c)) => c.first().copied(),
+                _ => None,
+            })
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Whether this dispatch of `p` is the reflections' miss program for opaque or transparent
+    /// surfaces while ray tracing is off, which is left out (`VICTORY_RAYMISS_KEEP=1`: run, as before).
+    /// Without the ray-tracing structures nearly every ray the screen-space march does not resolve
+    /// reaches it and gets the bright sky, making white frosted grain on floors/surfaces and glowing
+    /// glass/sunglasses. Water's (`MISS_WATER`) stays enabled so ocean reflections work normally.
+    fn sky_miss_left_out(&self, p: &HostPipeline) -> bool {
+        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        !*KEEP.get_or_init(|| std::env::var_os("VICTORY_RAYMISS_KEEP").is_some_and(|v| v == "1"))
+            && !crate::pipeline::builder_runs()
+            && p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Miss)
+            && matches!(self.miss_layer(p), crate::ambient::MISS_OPAQUE | crate::ambient::MISS_ALPHA)
+    }
+
     /// The stand-in for the indirect light and reflections after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
@@ -3270,15 +3300,7 @@ impl State {
             return false;
         };
         let layer = match role {
-            Role::Miss => t
-                .used
-                .iter()
-                .find(|u| u.root == RootType::Constants)
-                .and_then(|u| match self.roots_ref(true).get(usize::from(u.slot)) {
-                    Some(Root::Constants(c)) => c.first().copied(),
-                    _ => None,
-                })
-                .unwrap_or(u32::MAX),
+            Role::Miss => self.miss_layer(p),
             _ => 0,
         };
         let mut bound = None;
@@ -3372,17 +3394,15 @@ impl State {
                 .filter(|(d, _)| {
                     depth_like(d)
                         && image.as_ref().is_some_and(|(i, _)| {
-                            d.Width.abs_diff(i.Width * 2) <= 1
-                                && u64::from(d.Height).abs_diff(u64::from(i.Height) * 2) <= 1
+                            d.Width >= i.Width && d.Height >= i.Height && d.Width <= i.Width * 4
                         })
                 })
                 .or_else(|| {
-                    let half = image.as_ref().map(|(d, _)| (d.Width, d.Height));
+                    let refl = image.as_ref().map(|(d, _)| (d.Width, d.Height));
                     scan(ResourceType::Srv, &|d| {
                         depth_like(d)
-                            && half.is_some_and(|(w, h)| {
-                                d.Width.abs_diff(w * 2) <= 1
-                                    && u64::from(d.Height).abs_diff(u64::from(h) * 2) <= 1
+                            && refl.is_some_and(|(w, h)| {
+                                d.Width >= w && d.Height >= h && d.Width <= w * 4
                             })
                     })
                 }),
@@ -4419,6 +4439,10 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         };
+        if kind == DISPATCH && self.sky_miss_left_out(p) {
+            once!("reflections' miss program left out for opaque and transparent surfaces (VICTORY_RAYMISS_KEEP=1 runs it)");
+            return false;
+        }
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed by the pipeline's geometry stage: the

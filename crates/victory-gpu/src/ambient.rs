@@ -387,6 +387,23 @@ fn shade() -> [f32; 2] {
     })
 }
 
+/// The programs' text, by `VICTORY_AMBIENT_LEFTOVER`: what `raise` does with
+/// what the title's screen-probe resolve left in the image.
+/// - unset: kept as far as its hue matches the local estimate (removes
+///   off-hue/uninitialized probe blocks while keeping real sunlit bounces).
+/// - `0`: not kept, only the smooth crease-shaded estimate.
+/// - `1`: kept by brightness alone (without the hue coherence filter).
+fn source() -> String {
+    const HUE: &str = "        float3 hue_was = was / max(dot(was, LUMA), 1e-6);\n        float3 hue_now = found / max(dot(found, LUMA), 1e-6);\n        was *= saturate((2.0 - length(hue_was - hue_now)) / 0.8);\n";
+    match std::env::var("VICTORY_AMBIENT_LEFTOVER").as_deref().map(str::trim) {
+        Ok("0") => SOURCE
+            .replace(HUE, "")
+            .replace("was = unpack(light[p]);", "was = 0.0;"),
+        Ok("1") => SOURCE.replace(HUE, ""),
+        _ => SOURCE.to_owned(),
+    }
+}
+
 const SOURCE: &str = r#"
 #define RS "RootConstants(num32BitConstants=15, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
 #define CX 64
@@ -681,6 +698,9 @@ void raise(uint3 at : SV_DispatchThreadID) {
         // Filter magenta and blue-violet garbage probes left by untraced probe memory.
         if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
         if (was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
+        float3 hue_was = was / max(dot(was, LUMA), 1e-6);
+        float3 hue_now = found / max(dot(found, LUMA), 1e-6);
+        was *= saturate((2.0 - length(hue_was - hue_now)) / 0.8);
         float bound = fresh > 0.0 ? lerp(1.0, most, saturate(cells[CELLS].a / fresh)) : most;
         float top = max(dot(found, LUMA) * bound, 1e-6);
         float has = dot(was, LUMA);
@@ -726,9 +746,10 @@ unsafe impl Send for Pass {}
 unsafe impl Sync for Pass {}
 
 fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -> windows::core::Result<Pass> {
+    let text = source();
     let mut root: Option<ID3D12RootSignature> = None;
     let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
-        let code = crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1"))?;
+        let code = crate::host::compile(&format!("#define {part}\n{text}"), entry, s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
             if root.is_none() {
