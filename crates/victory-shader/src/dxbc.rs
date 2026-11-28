@@ -78,6 +78,7 @@ impl<'a> Container<'a> {
         if total > data.len() || total < HEADER_SIZE {
             return Err(ShaderError::Malformed("container size disagrees with data"));
         }
+        let input = data;
         let data = &data[..total];
         let count = u32_at(data, 0x1C)? as usize;
         if count > MAX_PARTS {
@@ -103,7 +104,7 @@ impl<'a> Container<'a> {
             });
         }
         Ok(Container {
-            input: data,
+            input,
             digest,
             version,
             parts,
