@@ -496,7 +496,7 @@ fn container_listed(list: Option<&std::ffi::OsStr>, input: &[u8]) -> bool {
         .any(|name| name.trim().eq_ignore_ascii_case(&hash[..16]))
 }
 
-/// The 34 shadow-mask, shadow-denoiser, reveal-tile, diffusion, sky-probe and temporal-resolve
+/// The 35 shadow-mask, shadow-denoiser, reveal-tile, diffusion, sky-probe and temporal-resolve
 /// compute shaders that take the paired Wave64 form by default on 32-lane hosts, unless
 /// `VICTORY_WAVE_PAIRS_ONLY` overrides them (`none` or `0` disables):
 /// - `CS_ShadowRenderTiled*` (18 programs): whole 16x16 screen tiles pitch black or lit;
@@ -504,12 +504,13 @@ fn container_listed(list: Option<&std::ffi::OsStr>, input: &[u8]) -> bool {
 ///   `CS_RTConstantCostShadowsTileClassificationNormalCones`, `CS_TraceShadowRays_Fullres`,
 ///   `CS_TraceShadowRays_ScreenSpaceOnlyFullRes`;
 /// - `CS_DenoiseShadowMask*` (4 programs) & `tiled_lighting:CS_ShadowRevealTiles*` (2 programs);
-/// - `CS_GatherDiffusion`, `CS_DeferredFallbacksAlpha_SkyProbe`, `CS_TemporalResolve*` (6 programs).
+/// - `CS_GatherDiffusion`, `CS_SortRayTiles` (`VI-BR-PORT`, removes light blocks on clouds / sky
+///   rectangle by the bridge), `CS_DeferredFallbacksAlpha_SkyProbe`, `CS_TemporalResolve*` (7 programs).
 ///
 /// Ocean/water simulation shaders (`OceanWaveSim`, `ShallowWaterSim`, `water_shading`) stay on
 /// our proven wave-wide path, and `lens_flares CS_ScanMip0..3` are intentionally excluded
 /// (`Vice-Tay` issue #378).
-const DEFAULT_WAVE_PAIRS_HASHES: [&str; 34] = [
+const DEFAULT_WAVE_PAIRS_HASHES: [&str; 35] = [
     // shadow mask tiled (`CS_ShadowRenderTiled*`, 18)
     "191ecaed66eea3b1",
     "1d44a723bdebbf27",
@@ -541,8 +542,9 @@ const DEFAULT_WAVE_PAIRS_HASHES: [&str; 34] = [
     "a7ea75e2653e54d1",
     "5741294cf872ffb9",
     "f11c3ddeaeb7d602",
-    // atmospheric diffusion, sky probe & temporal resolve denoising (6)
+    // atmospheric diffusion, sky ray tiles, sky probe & temporal resolve denoising (7)
     "ce2378e5e8711aad",
+    "a1bf269d5b19f025",
     "b7953a05b189dfc1",
     "71883e40620a567a",
     "4031c6c05fa7ec48",
@@ -605,7 +607,7 @@ fn listed_wave_pairs_scope_is_restored() {
 #[cfg(test)]
 #[test]
 fn default_wave_pairs_hashes_are_unique_and_exclude_water_and_lens_flares() {
-    assert_eq!(DEFAULT_WAVE_PAIRS_HASHES.len(), 34);
+    assert_eq!(DEFAULT_WAVE_PAIRS_HASHES.len(), 35);
     let mut seen = std::collections::HashSet::new();
     for h in DEFAULT_WAVE_PAIRS_HASHES {
         assert_eq!(h.len(), 16, "bad hash length: {h}");
