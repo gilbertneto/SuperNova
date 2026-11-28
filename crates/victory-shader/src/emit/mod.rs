@@ -496,13 +496,21 @@ fn container_listed(list: Option<&std::ffi::OsStr>, input: &[u8]) -> bool {
         .any(|name| name.trim().eq_ignore_ascii_case(&hash[..16]))
 }
 
-/// The 18 `CS_ShadowRenderTiled*` shadow-mask compute shaders that take the paired Wave64 form
-/// by default on 32-lane hosts (`TaynanGT/Vice-Tay` PR #208), unless `VICTORY_WAVE_PAIRS_ONLY`
-/// overrides them (`none` or `0` disables). On 32-lane hosts, running these wave64 programs as
-/// local half-waves leaves whole 16×16 screen tiles pitch black or fully lit (stair-stepped
-/// shadows on ground and characters). Water volumetrics stay on our proven wave-wide path, and
-/// `lens_flares CS_ScanMip0..3` are intentionally excluded (`Vice-Tay` issue #378).
-const DEFAULT_WAVE_PAIRS_HASHES: [&str; 18] = [
+/// The 34 shadow-mask, shadow-denoiser, reveal-tile, diffusion, sky-probe and temporal-resolve
+/// compute shaders that take the paired Wave64 form by default on 32-lane hosts, unless
+/// `VICTORY_WAVE_PAIRS_ONLY` overrides them (`none` or `0` disables):
+/// - `CS_ShadowRenderTiled*` (18 programs): whole 16x16 screen tiles pitch black or lit;
+/// - `shadowmask` ray/contact/classification (4 programs): `CS_GenerateShadowMasks_Raytraced`,
+///   `CS_RTConstantCostShadowsTileClassificationNormalCones`, `CS_TraceShadowRays_Fullres`,
+///   `CS_TraceShadowRays_ScreenSpaceOnlyFullRes`;
+/// - `CS_DenoiseShadowMask*` (4 programs) & `tiled_lighting:CS_ShadowRevealTiles*` (2 programs);
+/// - `CS_GatherDiffusion`, `CS_DeferredFallbacksAlpha_SkyProbe`, `CS_TemporalResolve*` (6 programs).
+///
+/// Ocean/water simulation shaders (`OceanWaveSim`, `ShallowWaterSim`, `water_shading`) stay on
+/// our proven wave-wide path, and `lens_flares CS_ScanMip0..3` are intentionally excluded
+/// (`Vice-Tay` issue #378).
+const DEFAULT_WAVE_PAIRS_HASHES: [&str; 34] = [
+    // shadow mask tiled (`CS_ShadowRenderTiled*`, 18)
     "191ecaed66eea3b1",
     "1d44a723bdebbf27",
     "20b78ee12ecdb57d",
@@ -521,6 +529,25 @@ const DEFAULT_WAVE_PAIRS_HASHES: [&str; 18] = [
     "d7db57731ada919b",
     "f133e35efed2a48a",
     "fa0bd10a35bfef3c",
+    // shadow mask ray/contact/classification (`shadowmask`, 4)
+    "12b0005a30bc18a9",
+    "2620618869072a85",
+    "4e816e1ef600ddcf",
+    "eb9a057a81d18c42",
+    // shadow mask denoiser & reveal tiles (`shadowmask` / `tiled_lighting`, 6)
+    "04e36794ef6fdf63",
+    "0ea6fac38d096770",
+    "1963cfb471a3cf19",
+    "a7ea75e2653e54d1",
+    "5741294cf872ffb9",
+    "f11c3ddeaeb7d602",
+    // atmospheric diffusion, sky probe & temporal resolve denoising (6)
+    "ce2378e5e8711aad",
+    "b7953a05b189dfc1",
+    "71883e40620a567a",
+    "4031c6c05fa7ec48",
+    "0ffd3b911e35e7d0",
+    "3c9d23fa83d63d43",
 ];
 
 fn paired_by_default(input: &[u8]) -> bool {
@@ -573,6 +600,39 @@ fn listed_wave_pairs_scope_is_restored() {
         assert!(WAVE_PAIRS_HERE.get());
     });
     assert!(!WAVE_PAIRS_HERE.get());
+}
+
+#[cfg(test)]
+#[test]
+fn default_wave_pairs_hashes_are_unique_and_exclude_water_and_lens_flares() {
+    assert_eq!(DEFAULT_WAVE_PAIRS_HASHES.len(), 34);
+    let mut seen = std::collections::HashSet::new();
+    for h in DEFAULT_WAVE_PAIRS_HASHES {
+        assert_eq!(h.len(), 16, "bad hash length: {h}");
+        assert!(
+            h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "non-lowercase-hex hash: {h}"
+        );
+        assert!(seen.insert(h), "duplicate default paired hash: {h}");
+    }
+    for excluded in [
+        // OceanWaveSim FFT
+        "ddff4833d895caf0",
+        "811d22a5c9d794db",
+        // Water transmission volumetrics
+        "5dc3b25986622949",
+        "6f225b641c5b0708",
+        // lens_flares CS_ScanMip0..3
+        "3c196d81eca7ff15",
+        "acf14a70f37fb012",
+        "f79824724d8e2daf",
+        "f0aa2b1e79275592",
+    ] {
+        assert!(
+            !DEFAULT_WAVE_PAIRS_HASHES.contains(&excluded),
+            "excluded shader hash present in DEFAULT_WAVE_PAIRS_HASHES: {excluded}"
+        );
+    }
 }
 
 /// Emits a program whose earlier stages already ran.
